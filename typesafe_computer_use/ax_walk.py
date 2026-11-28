@@ -178,7 +178,7 @@ def walk_actionable(
         # A node keyed like its own parent wraps it, as AT-SPI nests nameless panels of one frame:
         # it is no copy from elsewhere, so its subtree is walked, but it is never a second item.
         wrapper = key is not None and key == parent_key
-        if key is not None and not wrapper:
+        if key is not None and not wrapper and own_label:
             if key in visited_keys:
                 continue
             visited_keys.add(key)

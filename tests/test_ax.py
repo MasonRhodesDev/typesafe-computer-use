@@ -335,6 +335,28 @@ def test_a_wrapper_keyed_like_its_parent_is_walked_into_and_not_listed_twice():
     assert not cap_hit
 
 
+def test_nameless_layout_groups_of_one_frame_never_hide_each_others_content():
+    tree = {
+        "app": ["window"],
+        "window": ["chrome", "split"],
+        "chrome": [],
+        "split": ["sidebar", "pane"],
+        "sidebar": [],
+        "pane": ["inner"],
+        "inner": ["toggle"],
+        "toggle": [],
+    }
+    whole = (300, 150, 740, 625)
+    frames = {"app": None, "window": whole, "chrome": whole, "split": whole, "sidebar": (300, 150, 220, 625), "pane": whole, "inner": whole, "toggle": (980, 300, 36, 16)}
+    roles = {"app": "AXApplication", "window": "AXWindow", "chrome": "AXGroup", "split": "AXSplitGroup", "sidebar": "AXGroup", "pane": "AXGroup", "inner": "AXGroup", "toggle": "AXCheckBox"}
+
+    def attrs(n):
+        return AxAttrs(roles[n], {"window": "Privacy", "toggle": "voice-dictation"}.get(n, ""), frames[n])
+
+    found, _, _ = walk_actionable("app", lambda n: tree[n], attrs, lambda n: ["AXPress"] if n == "toggle" else [], 1440, 900)
+    assert [(n.role, n.label) for n in found] == [("AXCheckBox", "voice-dictation")]
+
+
 def test_an_app_that_lists_itself_as_a_child_terminates():
     tree = {"app": ["app", "app", "bar"], "bar": ["file"], "file": []}
     frames = {"app": None, "bar": (0, 0, 800, 24), "file": (40, 0, 30, 24)}
