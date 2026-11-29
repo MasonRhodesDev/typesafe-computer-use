@@ -17,10 +17,15 @@ export JEV_HYPR_HOST="${JEV_HYPR_HOST:-mason-desktop}"
 if [[ -z "${ANTHROPIC_API_KEY:-}" && -z "${CLICKER_WRITER_BASE_URL:-}" ]] && ! grep -qsE '^(ANTHROPIC_API_KEY|CLICKER_WRITER_BASE_URL)=.+' .env; then
   export CLICKER_WRITER_API="${CLICKER_WRITER_API:-claude-code}"
 fi
+driver=clicker-hypr
+if [[ "${1:-}" == "--mac" ]]; then
+  driver=clicker-mac
+  shift
+fi
 args=("$@")
 if [[ " ${args[*]-} " != *" --out "* ]]; then
   out="runs/$(date +%Y%m%d-%H%M%S)"
   args+=(--out "$out")
   echo "run folder: $REPO/$out" >&2
 fi
-exec "$REPO/.venv/bin/clicker-hypr" "${args[@]}"
+exec "$REPO/.venv/bin/$driver" "${args[@]}"
