@@ -19,7 +19,7 @@ ABORT_POLL_SECONDS = 0.25
 LAUNCH_WAIT_SECONDS = 8.0
 MIN_TREE_LINES = 8
 MACHANDS = os.environ.get("JEV_MACHANDS")
-PROFILE_BINS = '"$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:/run/current-system/sw/bin:$HOME/.local/bin:$PATH"'
+PROFILE_BINS = '"$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:/run/current-system/sw/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"'
 ADDRESS_LABELS = ("address and search bar", "address bar", "search or enter")
 
 
@@ -71,7 +71,11 @@ class MacHandsDesktop:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
-        hello = self._call("hello", client="jev")
+        try:
+            hello = self._call("hello", client="jev")
+        except BaseException:
+            self.close()
+            raise
         self.monitor = hello["monitor"]
         self.atspi = bool(hello.get("a11y"))
         self.screen_recording = bool(hello.get("screen_recording"))
