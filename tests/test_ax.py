@@ -307,9 +307,16 @@ def test_a_subtree_repeated_under_several_parents_is_walked_once():
     def attrs(n):
         return AxAttrs(roles.get(n, "AXMenuBar" if n.startswith("bar") else "AXMenuBarItem"), labels.get(n, ""), frames[n])
 
-    found, _, cap_hit = walk_actionable("app", lambda n: tree[n], attrs, lambda n: ["AXPress"], 1000, 800)
+    walked = []
+
+    def counted(n):
+        walked.append(n)
+        return attrs(n)
+
+    found, _, cap_hit = walk_actionable("app", lambda n: tree[n], counted, lambda n: ["AXPress"], 1000, 800)
     assert [n.label for n in found] == ["File"]
     assert not cap_hit
+    assert not {"file2", "file3"} & set(walked)
 
 
 def test_a_wrapper_keyed_like_its_parent_is_walked_into_and_not_listed_twice():
@@ -365,6 +372,13 @@ def test_an_app_that_lists_itself_as_a_child_terminates():
     def attrs(n):
         return AxAttrs(roles[n], "File" if n == "file" else "", frames[n])
 
-    found, _, cap_hit = walk_actionable("app", lambda n: tree[n], attrs, lambda n: ["AXPress"], 1000, 800)
+    walked = []
+
+    def counted(n):
+        walked.append(n)
+        return attrs(n)
+
+    found, _, cap_hit = walk_actionable("app", lambda n: tree[n], counted, lambda n: ["AXPress"], 1000, 800)
     assert [n.label for n in found] == ["File"]
     assert not cap_hit
+    assert not {"file2", "file3"} & set(walked)

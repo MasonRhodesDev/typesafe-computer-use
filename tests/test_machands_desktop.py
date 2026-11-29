@@ -109,6 +109,9 @@ def test_the_owner_touching_the_mac_or_the_stop_file_ends_the_run():
     d, _ = desk([frame(CALM), frame({"ok": False, "error": "refused: the owner pressed a key"})])
     with pytest.raises(Abort, match="pressed a key"):
         d.type_text("hello")
+    d, _ = desk([frame(CALM), frame({"ok": False, "error": "key: refused: ctrl+alt+shift+h is an AeroSpace bind (focus left)"})])
+    with pytest.raises(Abort, match="AeroSpace bind"):
+        d.press("h")
 
 
 def test_a_capture_arrives_as_jpeg_in_native_pixels():

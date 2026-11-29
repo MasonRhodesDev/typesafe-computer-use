@@ -178,10 +178,11 @@ def walk_actionable(
         # A node keyed like its own parent wraps it, as AT-SPI nests nameless panels of one frame:
         # it is no copy from elsewhere, so its subtree is walked, but it is never a second item.
         wrapper = key is not None and key == parent_key
-        if key is not None and not wrapper and own_label:
-            if key in visited_keys:
+        if key is not None and not wrapper:
+            seen_as = key if own_label else (key, parent_key)
+            if seen_as in visited_keys:
                 continue
-            visited_keys.add(key)
+            visited_keys.add(seen_as)
         hidden = hidden or off_display(frame, display_w_pt, display_h_pt)
         if hidden and len(offscreen) >= offscreen_cap:
             continue  # nothing left to collect down there, and it never counted on screen

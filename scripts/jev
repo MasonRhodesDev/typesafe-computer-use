@@ -8,7 +8,6 @@
 # Runs from the repo so its .env loads; each run gets runs/<timestamp>/ unless --out is given.
 # Host: JEV_HYPR_HOST (mason-desktop). Monitor: the focused one, unless JEV_HYPR_MONITOR names one.
 # Stop a run: move the mouse or focus another monitor there, `hyprhands stop` there, or Ctrl-C here.
-#   jev --mac "goal"           the same, on a Mac through machands (host: JEV_MAC_HOST)
 # Installed by scripts/install-jev, which links this file into ~/.local/bin.
 set -euo pipefail
 REPO="${JEV_REPO:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)}"
