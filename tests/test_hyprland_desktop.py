@@ -156,19 +156,21 @@ OWNERS = "0x1"
 
 
 class FakeCompositor:
-    """The windows on the Hyprland machine, front first, all of the browser's class."""
-
     def __init__(self, windows, dead_bring_raises):
         self.windows, self.dead_bring_raises = list(windows), dead_bring_raises
         self.calls, self.urls, self.now = [], [], 0.0
         self.unused = iter(["0x9", "0xa", "0xb"])
+        self.other_apps = set()
 
     def ask(self, op, **kw):
         if op == "find_window":
             return {"address": OWNERS if OWNERS in self.windows else next(iter(self.windows), None)}
         if op == "tree":
             return {"xml": "<desktop-frame />"}
-        return {"window": {**WINDOW, "address": self.windows[0]} if self.windows else None}
+        if not self.windows:
+            return {"window": None}
+        front = self.windows[0]
+        return {"window": {**WINDOW, "address": front, "class": "editor" if front in self.other_apps else "chromium"}}
 
     def input(self, op, **kw):
         self.calls.append((op, kw.get("address")))
@@ -232,6 +234,14 @@ def test_a_url_opened_after_the_profile_window_closed_loads_in_a_relaunched_one(
     assert d.open_url("Chromium", "https://example.com/b") and compositor.windows[0] == "0xa"
     assert compositor.urls[-1] == ("0xa", "https://example.com/b")
     assert ("bring", OWNERS) not in compositor.calls
+
+
+def test_another_apps_window_taken_for_the_launched_one_is_not_driven_as_the_browser(monkeypatch):
+    monkeypatch.setenv("JEV_BROWSER_PROFILE", "/tmp/jev-profile")
+    d, compositor = fake_browser_desk(monkeypatch)
+    compositor.other_apps.add("0x9")
+    assert not d.open_url("Chromium", "https://example.com/a")
+    assert d.activate("Chromium") and compositor.windows[0] == "0xa"
 
 
 def test_the_owners_running_browser_gets_the_url_by_spawn(monkeypatch):
