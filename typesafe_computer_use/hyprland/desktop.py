@@ -267,32 +267,56 @@ class HyprlandDesktop:
             return "", 0
         return APP_NAMES.get(window["class"], window["class"]), int(window["pid"])
 
-    def _front_class(self) -> str:
-        window = self._now()["window"]
-        return window["class"] if window else ""
+    def _comes_to_front(self, field: str, value: str, timeout: float) -> bool:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            self._obs = None
+            window = self._now()["window"]
+            if window and window[field] == value:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def _launch(self, klass: str, argv: list[str]) -> str | None:
+        self._profile_launched = True
+        address = self._input("launch", argv=argv).get("address")
+        if address and os.environ.get("JEV_BROWSER_PROFILE"):
+            self._launched[klass] = address
+        return address
+
+    def _bring_launched(self, klass: str, timeout: float = 3.0) -> bool:
+        """Bring the window jev launched forward, or forget it when it is gone."""
+        address = self._launched[klass]
+        try:
+            self._input("bring", address=address)
+        except RemoteError:
+            alive = False
+        else:
+            alive = self._comes_to_front("address", address, timeout)
+        if not alive:
+            del self._launched[klass]
+            self._profile_launched = False
+        return alive
 
     def activate(self, app: str, timeout: float = 3.0) -> bool:
         """Bring `app` forward; the browser is started when it has no window."""
         self.check_abort()
         klass = APP_CLASSES.get(app, app)
         # The window jev launched, not the first of its class: that may be the owner's own browser.
-        found = self._launched.get(klass) or self._call("find_window", **{"class": klass})["address"]
+        launched_before = klass in self._launched
+        if launched_before and self._bring_launched(klass, timeout):
+            return True
+        found = None if launched_before else self._call("find_window", **{"class": klass})["address"]
         if found is None:
             if app not in BROWSER_ARGV:
                 return False
-            found = self._input("launch", argv=[*BROWSER_ARGV[app], *BROWSER_FLAGS])["address"]
+            found = self._launch(klass, [*BROWSER_ARGV[app], *BROWSER_FLAGS])
             if found is None:
                 found = self._call("find_window", **{"class": klass})["address"]
             if found is None:
                 return False
         self._input("bring", address=found)
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
-            self._obs = None
-            if self._front_class() == klass:
-                return True
-            time.sleep(0.1)
-        return False
+        return self._comes_to_front("class", klass, timeout)
 
     def open_url(self, browser: str, url: str) -> bool:
         """A new tab in jev's browser when it runs (the browser hands the URL to its running
@@ -300,14 +324,13 @@ class HyprlandDesktop:
         self.check_abort()
         argv = [*BROWSER_ARGV.get(browser, BROWSER_ARGV["Google Chrome"]), *BROWSER_FLAGS, url]
         klass = APP_CLASSES.get(browser, "google-chrome")
+        if klass in self._launched:
+            self._bring_launched(klass)
         # A separate profile is its own browser process, and one started by `spawn` (from the ssh
         # session, no Wayland display) dies at once; only `launch` runs it in the compositor's env.
         separate = bool(os.environ.get("JEV_BROWSER_PROFILE")) and not self._profile_launched
         if separate or self._call("find_window", **{"class": klass})["address"] is None:
-            self._profile_launched = True
-            launched = self._input("launch", argv=argv).get("address")
-            if launched and os.environ.get("JEV_BROWSER_PROFILE"):
-                self._launched[klass] = launched
+            self._launch(klass, argv)
         else:
             self._input("spawn", argv=argv)
             time.sleep(LAUNCH_SETTLE_SECONDS)
