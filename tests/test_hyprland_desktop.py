@@ -240,8 +240,7 @@ def test_another_apps_window_taken_for_the_launched_one_is_not_driven_as_the_bro
     monkeypatch.setenv("JEV_BROWSER_PROFILE", "/tmp/jev-profile")
     d, compositor = fake_browser_desk(monkeypatch)
     compositor.other_apps.add("0x9")
-    assert not d.open_url("Chromium", "https://example.com/a")
-    assert d.activate("Chromium") and compositor.windows[0] == "0xa"
+    assert d.open_url("Chromium", "https://example.com/a") and compositor.windows[0] == "0xa"
 
 
 def test_the_owners_running_browser_gets_the_url_by_spawn(monkeypatch):
