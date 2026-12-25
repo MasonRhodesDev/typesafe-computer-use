@@ -267,12 +267,12 @@ class HyprlandDesktop:
             return "", 0
         return APP_NAMES.get(window["class"], window["class"]), int(window["pid"])
 
-    def _comes_to_front(self, field: str, value: str, timeout: float) -> bool:
+    def _comes_to_front(self, klass: str, timeout: float, address: str | None = None) -> bool:
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             self._obs = None
             window = self._now()["window"]
-            if window and window[field] == value:
+            if window and window["class"] == klass and address in (None, window["address"]):
                 return True
             time.sleep(0.1)
         return False
@@ -285,14 +285,13 @@ class HyprlandDesktop:
         return address
 
     def _bring_launched(self, klass: str, timeout: float = 3.0) -> bool:
-        """Bring the window jev launched forward, or forget it when it is gone."""
         address = self._launched[klass]
         try:
             self._input("bring", address=address)
         except RemoteError:
             alive = False
         else:
-            alive = self._comes_to_front("address", address, timeout)
+            alive = self._comes_to_front(klass, timeout, address)
         if not alive:
             del self._launched[klass]
             self._profile_launched = False
@@ -316,7 +315,7 @@ class HyprlandDesktop:
             if found is None:
                 return False
         self._input("bring", address=found)
-        return self._comes_to_front("class", klass, timeout)
+        return self._comes_to_front(klass, timeout)
 
     def open_url(self, browser: str, url: str) -> bool:
         """A new tab in jev's browser when it runs (the browser hands the URL to its running
