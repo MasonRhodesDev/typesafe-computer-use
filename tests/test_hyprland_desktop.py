@@ -152,33 +152,90 @@ def test_ocr_reads_pixels_when_the_tree_is_thin_or_the_capture_is_a_replay(monke
     assert perception.ocr_lines(screen(pid=None))[0] == read
 
 
-def fake_browser_desk(monkeypatch):
+OWNERS = "0x1"
+
+
+class FakeCompositor:
+    """The windows on the Hyprland machine, front first, all of the browser's class."""
+
+    def __init__(self, windows, dead_bring_raises):
+        self.windows, self.dead_bring_raises = list(windows), dead_bring_raises
+        self.calls, self.urls, self.now = [], [], 0.0
+        self.unused = iter(["0x9", "0xa", "0xb"])
+
+    def ask(self, op, **kw):
+        if op == "find_window":
+            return {"address": OWNERS if OWNERS in self.windows else next(iter(self.windows), None)}
+        if op == "tree":
+            return {"xml": "<desktop-frame />"}
+        return {"window": {**WINDOW, "address": self.windows[0]} if self.windows else None}
+
+    def input(self, op, **kw):
+        self.calls.append((op, kw.get("address")))
+        if op == "launch":
+            address = next(self.unused)
+            self.windows.append(address)
+            self.urls += [(address, a) for a in kw["argv"] if a.startswith("https://")]
+            return {"address": address}
+        if op == "bring":
+            if kw["address"] in self.windows:
+                self.windows.remove(kw["address"])
+                self.windows.insert(0, kw["address"])
+            elif self.dead_bring_raises:
+                raise hypr.RemoteError("bring: dispatch focuswindow: No such window found")
+        return {}
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def fake_browser_desk(monkeypatch, windows=(OWNERS,), dead_bring_raises=False):
     d, _ = desk([])
-    calls = []
-
-    def _input(op, **kw):
-        calls.append((op, kw.get("address")))
-        return {"address": "0x9"} if op == "launch" else {}
-
+    compositor = FakeCompositor(windows, dead_bring_raises)
     monkeypatch.setattr(d, "check_abort", lambda: None)
-    monkeypatch.setattr(d, "_call", lambda op, **kw: {"address": "0x1"} if op == "find_window" else {})
-    monkeypatch.setattr(d, "_input", _input)
-    monkeypatch.setattr(d, "_front_class", lambda: "chromium")
-    monkeypatch.setattr(hypr.time, "sleep", lambda s: None)
+    monkeypatch.setattr(d, "_call", compositor.ask)
+    monkeypatch.setattr(d, "_input", compositor.input)
+    monkeypatch.setattr(hypr.time, "sleep", compositor.sleep)
+    monkeypatch.setattr(hypr.time, "monotonic", lambda: compositor.now)
     d._profile_launched, d._launched = False, {}
-    return d, calls
+    return d, compositor
 
 
 def test_a_separate_profile_is_launched_once_and_its_own_window_is_driven(monkeypatch):
     monkeypatch.setenv("JEV_BROWSER_PROFILE", "/tmp/jev-profile")
-    d, calls = fake_browser_desk(monkeypatch)
+    d, compositor = fake_browser_desk(monkeypatch)
+    assert d.open_url("Chromium", "https://example.com/a") and compositor.windows[0] == "0x9"
+    assert d.open_url("Chromium", "https://example.com/b") and compositor.windows[0] == "0x9"
+    assert [op for op, _ in compositor.calls if op != "bring"] == ["launch", "spawn"]
+    assert ("bring", OWNERS) not in compositor.calls
+
+
+@pytest.mark.parametrize("dead_bring_raises", [True, False])
+@pytest.mark.parametrize("windows", [(), (OWNERS,)])
+def test_activate_relaunches_a_closed_profile_window_and_keeps_driving_the_new_one(monkeypatch, windows, dead_bring_raises):
+    monkeypatch.setenv("JEV_BROWSER_PROFILE", "/tmp/jev-profile")
+    d, compositor = fake_browser_desk(monkeypatch, windows, dead_bring_raises)
     d.open_url("Chromium", "https://example.com/a")
-    d.open_url("Chromium", "https://example.com/b")
-    assert calls == [("launch", None), ("bring", "0x9"), ("spawn", None), ("bring", "0x9")]
+    compositor.windows.remove("0x9")
+    assert d.activate("Chromium") and compositor.windows[0] == "0xa"
+    compositor.calls.clear()
+    assert d.activate("Chromium") and compositor.calls == [("bring", "0xa")]
+
+
+@pytest.mark.parametrize("dead_bring_raises", [True, False])
+@pytest.mark.parametrize("windows", [(), (OWNERS,)])
+def test_a_url_opened_after_the_profile_window_closed_loads_in_a_relaunched_one(monkeypatch, windows, dead_bring_raises):
+    monkeypatch.setenv("JEV_BROWSER_PROFILE", "/tmp/jev-profile")
+    d, compositor = fake_browser_desk(monkeypatch, windows, dead_bring_raises)
+    d.open_url("Chromium", "https://example.com/a")
+    compositor.windows.remove("0x9")
+    assert d.open_url("Chromium", "https://example.com/b") and compositor.windows[0] == "0xa"
+    assert compositor.urls[-1] == ("0xa", "https://example.com/b")
+    assert ("bring", OWNERS) not in compositor.calls
 
 
 def test_the_owners_running_browser_gets_the_url_by_spawn(monkeypatch):
     monkeypatch.delenv("JEV_BROWSER_PROFILE", raising=False)
-    d, calls = fake_browser_desk(monkeypatch)
+    d, compositor = fake_browser_desk(monkeypatch)
     d.open_url("Chromium", "https://example.com/a")
-    assert calls == [("spawn", None), ("bring", "0x1")]
+    assert compositor.calls == [("spawn", None), ("bring", OWNERS)]
