@@ -52,6 +52,7 @@ clicker = "typesafe_computer_use.cli:main"
 clicker-inspect = "typesafe_computer_use.cli:inspect"
 clicker-bench = "typesafe_computer_use.browser.bench:main"
 clicker-hypr = "typesafe_computer_use.hyprland.cli:main"
+clicker-mac = "typesafe_computer_use.machands.cli:main"
 
 [dependency-groups]
 dev = ["pytest==9.1.1", "ruff==0.16.8"]
