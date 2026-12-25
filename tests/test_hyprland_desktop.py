@@ -4,6 +4,7 @@ hyprhands on the other end of the pipe instead of ssh."""
 import io
 import json
 import struct
+import subprocess
 
 import pytest
 from PIL import Image
@@ -155,12 +156,22 @@ def test_ocr_reads_pixels_when_the_tree_is_thin_or_the_capture_is_a_replay(monke
 OWNERS = "0x1"
 
 
+PROFILE = "/tmp/jev-profile"
+
+
 class FakeCompositor:
     def __init__(self, windows, dead_bring_raises):
         self.windows, self.dead_bring_raises = list(windows), dead_bring_raises
-        self.calls, self.urls, self.now = [], [], 0.0
+        self.calls, self.argvs, self.urls, self.now = [], [], [], 0.0
         self.unused = iter(["0x9", "0xa", "0xb"])
-        self.other_apps = set()
+        self.other_apps, self.stuck = set(), {}
+        self.launch_finds_a_running_browser = False
+
+    def klass(self, address):
+        return "editor" if address in self.other_apps else "chromium"
+
+    def clients(self):
+        return [{"address": a, "class": self.klass(a)} for a in self.windows]
 
     def ask(self, op, **kw):
         if op == "find_window":
@@ -170,17 +181,24 @@ class FakeCompositor:
         if not self.windows:
             return {"window": None}
         front = self.windows[0]
-        return {"window": {**WINDOW, "address": front, "class": "editor" if front in self.other_apps else "chromium"}}
+        return {"window": {**WINDOW, "address": front, "class": self.klass(front)}}
 
     def input(self, op, **kw):
         self.calls.append((op, kw.get("address")))
+        if "argv" in kw:
+            self.argvs.append(kw["argv"])
         if op == "launch":
+            if self.launch_finds_a_running_browser:
+                return {"address": None}
             address = next(self.unused)
             self.windows.append(address)
             self.urls += [(address, a) for a in kw["argv"] if a.startswith("https://")]
             return {"address": address}
         if op == "bring":
-            if kw["address"] in self.windows:
+            if kw["address"] in self.stuck:
+                if self.stuck[kw["address"]] == "raises":
+                    raise hypr.RemoteError("bring: dispatch focuswindow: refocus failed")
+            elif kw["address"] in self.windows:
                 self.windows.remove(kw["address"])
                 self.windows.insert(0, kw["address"])
             elif self.dead_bring_raises:
@@ -199,23 +217,53 @@ def fake_browser_desk(monkeypatch, windows=(OWNERS,), dead_bring_raises=False):
     monkeypatch.setattr(d, "_input", compositor.input)
     monkeypatch.setattr(hypr.time, "sleep", compositor.sleep)
     monkeypatch.setattr(hypr.time, "monotonic", lambda: compositor.now)
-    d._profile_launched, d._launched = False, {}
+    monkeypatch.setattr(d, "_clients", compositor.clients)
+    d._launched = {}
     return d, compositor
 
 
 def test_a_separate_profile_is_launched_once_and_its_own_window_is_driven(monkeypatch):
-    monkeypatch.setenv("JEV_BROWSER_PROFILE", "/tmp/jev-profile")
+    monkeypatch.setenv("JEV_BROWSER_PROFILE", PROFILE)
     d, compositor = fake_browser_desk(monkeypatch)
     assert d.open_url("Chromium", "https://example.com/a") and compositor.windows[0] == "0x9"
     assert d.open_url("Chromium", "https://example.com/b") and compositor.windows[0] == "0x9"
     assert [op for op, _ in compositor.calls if op != "bring"] == ["launch", "spawn"]
     assert ("bring", OWNERS) not in compositor.calls
+    assert all(f"--user-data-dir={PROFILE}" in argv for argv in compositor.argvs)
+
+
+@pytest.mark.parametrize("how", ["raises", "stays behind"])
+def test_a_live_profile_window_that_does_not_come_forward_is_kept_and_reported(monkeypatch, how):
+    monkeypatch.setenv("JEV_BROWSER_PROFILE", PROFILE)
+    d, compositor = fake_browser_desk(monkeypatch)
+    d.open_url("Chromium", "https://example.com/a")
+    compositor.windows.reverse()
+    compositor.stuck["0x9"] = how
+    compositor.launch_finds_a_running_browser = True
+    compositor.calls.clear()
+    assert not d.activate("Chromium")
+    assert not d.open_url("Chromium", "https://example.com/b")
+    assert {op for op, _ in compositor.calls} == {"bring", "spawn"}
+    assert ("bring", OWNERS) not in compositor.calls
+    compositor.stuck.clear()
+    assert d.activate("Chromium") and compositor.windows[0] == "0x9"
+
+
+def test_a_profile_launch_that_names_no_window_never_drives_the_owners(monkeypatch):
+    monkeypatch.setenv("JEV_BROWSER_PROFILE", PROFILE)
+    d, compositor = fake_browser_desk(monkeypatch)
+    compositor.launch_finds_a_running_browser = True
+    assert not d.open_url("Chromium", "https://example.com/a")
+    assert not d.activate("Chromium")
+    assert ("bring", OWNERS) not in compositor.calls
+    compositor.launch_finds_a_running_browser = False
+    assert d.open_url("Chromium", "https://example.com/b") and compositor.windows[0] == "0x9"
 
 
 @pytest.mark.parametrize("dead_bring_raises", [True, False])
 @pytest.mark.parametrize("windows", [(), (OWNERS,)])
 def test_activate_relaunches_a_closed_profile_window_and_keeps_driving_the_new_one(monkeypatch, windows, dead_bring_raises):
-    monkeypatch.setenv("JEV_BROWSER_PROFILE", "/tmp/jev-profile")
+    monkeypatch.setenv("JEV_BROWSER_PROFILE", PROFILE)
     d, compositor = fake_browser_desk(monkeypatch, windows, dead_bring_raises)
     d.open_url("Chromium", "https://example.com/a")
     compositor.windows.remove("0x9")
@@ -227,7 +275,7 @@ def test_activate_relaunches_a_closed_profile_window_and_keeps_driving_the_new_o
 @pytest.mark.parametrize("dead_bring_raises", [True, False])
 @pytest.mark.parametrize("windows", [(), (OWNERS,)])
 def test_a_url_opened_after_the_profile_window_closed_loads_in_a_relaunched_one(monkeypatch, windows, dead_bring_raises):
-    monkeypatch.setenv("JEV_BROWSER_PROFILE", "/tmp/jev-profile")
+    monkeypatch.setenv("JEV_BROWSER_PROFILE", PROFILE)
     d, compositor = fake_browser_desk(monkeypatch, windows, dead_bring_raises)
     d.open_url("Chromium", "https://example.com/a")
     compositor.windows.remove("0x9")
@@ -237,10 +285,12 @@ def test_a_url_opened_after_the_profile_window_closed_loads_in_a_relaunched_one(
 
 
 def test_another_apps_window_taken_for_the_launched_one_is_not_driven_as_the_browser(monkeypatch):
-    monkeypatch.setenv("JEV_BROWSER_PROFILE", "/tmp/jev-profile")
+    monkeypatch.setenv("JEV_BROWSER_PROFILE", PROFILE)
     d, compositor = fake_browser_desk(monkeypatch)
     compositor.other_apps.add("0x9")
-    assert d.open_url("Chromium", "https://example.com/a") and compositor.windows[0] == "0xa"
+    assert not d.open_url("Chromium", "https://example.com/a")
+    assert d.open_url("Chromium", "https://example.com/b") and compositor.windows[0] == "0xa"
+    assert compositor.urls[-1] == ("0xa", "https://example.com/b")
 
 
 def test_the_owners_running_browser_gets_the_url_by_spawn(monkeypatch):
@@ -248,3 +298,27 @@ def test_the_owners_running_browser_gets_the_url_by_spawn(monkeypatch):
     d, compositor = fake_browser_desk(monkeypatch)
     d.open_url("Chromium", "https://example.com/a")
     assert compositor.calls == [("spawn", None), ("bring", OWNERS)]
+    assert not any(a.startswith("--user-data-dir") for a in compositor.argvs[0])
+
+
+def test_the_client_list_is_read_from_the_driven_instance_over_ssh(monkeypatch):
+    seen = []
+
+    def run(argv, **kw):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, '[{"address": "0x1", "class": "chromium"}]', "")
+
+    monkeypatch.setattr(hypr.subprocess, "run", run)
+    d, _ = desk([])
+    d._ssh, d._instance = ["ssh", "desk"], "abc_1_2"
+    assert d._clients() == [{"address": "0x1", "class": "chromium"}]
+    assert seen == [["ssh", "desk", "env HYPRLAND_INSTANCE_SIGNATURE=abc_1_2 hyprctl -j clients"]]
+
+
+@pytest.mark.parametrize("code, out", [(127, ""), (0, "not json")])
+def test_an_unreadable_client_list_is_an_error_not_an_empty_one(monkeypatch, code, out):
+    monkeypatch.setattr(hypr.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, code, out, "no hyprctl"))
+    d, _ = desk([])
+    d._ssh, d._instance = ["ssh", "desk"], "abc_1_2"
+    with pytest.raises(hypr.RemoteError, match="hyprctl clients on desk"):
+        d._clients()
