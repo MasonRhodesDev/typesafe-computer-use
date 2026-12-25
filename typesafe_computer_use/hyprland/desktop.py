@@ -42,6 +42,7 @@ from ..platform_adapter import OcrLine
 ABORT_POLL_SECONDS = 0.25
 SCROLL_LINES_PER_NOTCH = 3  # jev scrolls in lines (a Mac wheel unit); a wheel notch is about three
 LAUNCH_SETTLE_SECONDS = 1.0
+CLIENTS_TIMEOUT_SECONDS = 10.0
 # Where hyprhands is on the Hyprland machine: on PATH (its package installs /usr/bin/hyprhands),
 # else ~/.local/bin, which a non-interactive ssh login's PATH leaves out. JEV_HYPRHANDS names
 # another path.
@@ -61,7 +62,6 @@ BROWSER_ARGV = {
     "Chromium": ["chromium"],
 }
 BROWSER_FLAGS = [
-    *([f"--user-data-dir={os.environ['JEV_BROWSER_PROFILE']}"] if os.environ.get("JEV_BROWSER_PROFILE") else []),
     "--force-renderer-accessibility",
     "--no-first-run",
     "--no-default-browser-check",
@@ -69,6 +69,20 @@ BROWSER_FLAGS = [
 
 # jev's key names are the Mac's; the Mac's delete erases backwards.
 KEYS = {"return": "enter", "escape": "esc", "delete": "backspace", "tab": "tab"}
+
+
+def browser_profile() -> str | None:
+    return os.environ.get("JEV_BROWSER_PROFILE") or None
+
+
+def browser_argv(browser: str, *rest: str) -> list[str]:
+    profile = browser_profile()
+    return [
+        *BROWSER_ARGV.get(browser, BROWSER_ARGV["Google Chrome"]),
+        *([f"--user-data-dir={profile}"] if profile else []),
+        *BROWSER_FLAGS,
+        *rest,
+    ]
 
 
 class RemoteError(RuntimeError):
@@ -127,15 +141,18 @@ class HyprlandDesktop:
     def __init__(self, host: str, monitor: str | None, recognize_text, *, ssh: list[str] | None = None) -> None:
         self.host = host
         self._recognize = recognize_text
+        self._ssh = [*(ssh or ["ssh", "-o", "BatchMode=yes"]), host]
         self._proc = subprocess.Popen(
-            [*(ssh or ["ssh", "-o", "BatchMode=yes"]), host, serve_command(monitor)],
+            [*self._ssh, serve_command(monitor)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
         hello = self._call("hello")
         self.monitor = hello["monitor"]
         self.atspi = hello["a11y"]
+        self._instance = hello["instance"]
         self._obs: dict | None = None
+        self._launched: dict[str, str] = {}
 
     def __repr__(self) -> str:
         return f"<HyprlandDesktop {self.host}:{self.monitor['name']}>"
@@ -265,38 +282,88 @@ class HyprlandDesktop:
             return "", 0
         return APP_NAMES.get(window["class"], window["class"]), int(window["pid"])
 
-    def _front_class(self) -> str:
-        window = self._now()["window"]
-        return window["class"] if window else ""
+    def _comes_to_front(self, klass: str, timeout: float, address: str | None = None) -> bool:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            self._obs = None
+            window = self._now()["window"]
+            if window and window["class"] == klass and address in (None, window["address"]):
+                return True
+            time.sleep(0.1)
+        return False
+
+    def _clients(self) -> list[dict]:
+        command = f"env HYPRLAND_INSTANCE_SIGNATURE={shlex.quote(self._instance)} hyprctl -j clients"
+        try:
+            done = subprocess.run(
+                [*self._ssh, command], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=CLIENTS_TIMEOUT_SECONDS
+            )
+        except subprocess.TimeoutExpired as e:
+            raise RemoteError(f"hyprctl clients on {self.host} timed out") from e
+        if done.returncode != 0:
+            raise RemoteError(f"hyprctl clients on {self.host}: {(done.stderr or done.stdout).strip()}")
+        try:
+            return json.loads(done.stdout)
+        except ValueError as e:
+            raise RemoteError(f"hyprctl clients on {self.host}: {done.stdout.strip()}") from e
+
+    def _launch_profile(self, klass: str, argv: list[str]) -> None:
+        address = self._input("launch", argv=argv).get("address")
+        if address:
+            self._launched[klass] = address
+
+    def _bring_launched(self, klass: str, timeout: float = 3.0) -> bool:
+        address = self._launched.get(klass)
+        if address is None:
+            return False
+        try:
+            self._input("bring", address=address)
+            brought = True
+        except RemoteError:
+            brought = False
+        if brought and self._comes_to_front(klass, timeout, address):
+            return True
+        if not any(c["address"] == address and c["class"] == klass for c in self._clients()):
+            del self._launched[klass]
+        return False
 
     def activate(self, app: str, timeout: float = 3.0) -> bool:
         """Bring `app` forward; the browser is started when it has no window."""
         self.check_abort()
         klass = APP_CLASSES.get(app, app)
+        if browser_profile() and app in BROWSER_ARGV:
+            if self._bring_launched(klass, timeout):
+                return True
+            if klass in self._launched:
+                return False
+            self._launch_profile(klass, browser_argv(app))
+            return self._bring_launched(klass, timeout)
         found = self._call("find_window", **{"class": klass})["address"]
         if found is None:
             if app not in BROWSER_ARGV:
                 return False
-            found = self._input("launch", argv=[*BROWSER_ARGV[app], *BROWSER_FLAGS])["address"]
+            found = self._input("launch", argv=browser_argv(app))["address"]
             if found is None:
                 found = self._call("find_window", **{"class": klass})["address"]
             if found is None:
                 return False
         self._input("bring", address=found)
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
-            self._obs = None
-            if self._front_class() == klass:
-                return True
-            time.sleep(0.1)
-        return False
+        return self._comes_to_front(klass, timeout)
 
     def open_url(self, browser: str, url: str) -> bool:
         """A new tab in jev's browser when it runs (the browser hands the URL to its running
         instance), or a new browser on the driven monitor when it does not."""
         self.check_abort()
-        argv = [*BROWSER_ARGV.get(browser, BROWSER_ARGV["Google Chrome"]), *BROWSER_FLAGS, url]
         klass = APP_CLASSES.get(browser, "google-chrome")
+        if browser_profile():
+            self._bring_launched(klass)
+            if klass in self._launched:
+                self._input("spawn", argv=browser_argv(browser, url))
+                time.sleep(LAUNCH_SETTLE_SECONDS)
+            else:
+                self._launch_profile(klass, browser_argv(browser, "--new-window", url))
+            return self._bring_launched(klass)
+        argv = browser_argv(browser, url)
         if self._call("find_window", **{"class": klass})["address"] is None:
             self._input("launch", argv=argv)
         else:
